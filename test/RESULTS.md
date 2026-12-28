@@ -1,0 +1,77 @@
+# Test results & status
+
+## Scope of what has been tested
+
+> **Important — not yet tested on real hardware.**
+> These results are from the **host (macOS) build** and the `trace` / `external` backends
+> only. The adapter has **not** been run against a real BMW EntryNav1 HMI, and **no test
+> has been done on a physical vehicle**. Specifically, still unverified:
+>
+> - The real **`ilm` backend** has not been run against a live GENIVI
+>   `LayerManagerService` on the ARM target (it builds with `-DHAVE_ILM -DHAVE_EGL`, but
+>   an end-to-end run is pending).
+> - The BMW HMI **`layer_id` / `surface_id`** for the CarPlay layer are **unknown**; they
+>   are caller-supplied inputs and are never guessed. The values shown below (`layer=12`)
+>   are placeholders passed on the command line, not real BMW values.
+> - **Decode** (NVIDIA OMX on the unit / VideoToolbox-ffmpeg on the Mac) and **MFi/iAP
+>   authentication** for a live iPhone session are out of scope for this adapter and are
+>   neither performed nor bypassed here.
+>
+> In short: this proves the adapter's **pixel path and plugin seam** on the host, not a
+> working CarPlay picture on a car.
+
+## Host environment
+
+- `Darwin arm64`, Apple clang 17.0.0
+- Build: `make` (backends: `trace`, `external`; the `ilm` backend is guest-only)
+
+## 1. 800×480 conformance flow (host)
+
+Command: `FRAMES=5 make test` — `cp_testgen` → `cp_ilm_adapter --backend external` →
+`cp_hash_plugin` → manifest.
+
+```
+frame=0 w=800 h=480 stride=3200 format=RGBA8888 fnv1a64=9bb67d67a4acc383
+frame=1 w=800 h=480 stride=3200 format=RGBA8888 fnv1a64=5d475c7080635c83
+frame=2 w=800 h=480 stride=3200 format=RGBA8888 fnv1a64=c3a157d5cb03a283
+frame=3 w=800 h=480 stride=3200 format=RGBA8888 fnv1a64=694ba6749849bfc3
+frame=4 w=800 h=480 stride=3200 format=RGBA8888 fnv1a64=68240cbe0c33ea83
+frames=5 all_hash=99770828870d5d34
+```
+
+Re-running the same command reproduces identical hashes (deterministic). These are the
+**golden values** in `CONFORMANCE.md`; a partner implementation that follows the contract
+must reproduce them byte-for-byte.
+
+## 2. `trace` backend — ILM sequence it *would* issue (host, no real ILM)
+
+Command: `cp_testgen --frames 3 | cp_ilm_adapter --backend trace --layer-id 12 --frames 3`
+
+```
+[trace] would issue the following ILM (GENIVI) client sequence:
+[trace]   ilm_init()
+[trace]   ilm_surfaceCreate(nativehandle=<EGL/X11 window>, w=800, h=480, ILM_PIXELFORMAT_RGBA_8888, &sid)
+[trace]   ilm_surfaceSetSourceRectangle(sid, 0, 0, 800, 480)
+[trace]   ilm_surfaceSetDestinationRectangle(sid, 0, 0, 800, 480)
+[trace]   ilm_layerAddSurface(layer=12, sid)
+[trace]   ilm_surfaceSetVisibility(sid, ILM_TRUE)
+[trace]   ilm_commitChanges()
+[trace] per frame: upload RGBA -> EGL/GLES2 texture, draw, eglSwapBuffers, ilm_commitChanges()
+[trace] teardown: ilm_surfaceSetVisibility(sid, ILM_FALSE); ilm_surfaceRemove(sid); ilm_destroy()
+[trace] total frames: 3
+```
+
+`layer=12` above is a **placeholder** supplied via `--layer-id`, not a real BMW layer id.
+
+## What a partner can verify now
+
+- Build the package on macOS and ARM Linux.
+- Reproduce the 800×480 golden manifest (`all_hash=99770828870d5d34`).
+- Plug an own adapter `.so` into the `external` seam and diff manifests.
+
+## What still needs real hardware / emulation to verify
+
+- Running the `ilm` backend against a live `LayerManagerService` on the ARM guest.
+- Supplying the real BMW `layer_id`/`surface_id` and confirming the CarPlay surface
+  actually composites on the EntryNav1 HMI.
+- Any on-vehicle behaviour (decode via NVIDIA OMX, MFi/iAP, iDrive input).

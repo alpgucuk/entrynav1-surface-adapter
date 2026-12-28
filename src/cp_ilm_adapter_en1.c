@@ -1,0 +1,163 @@
+/* cp_ilm_adapter_en1.c — EntryNav1 CarPlay -> graphics-surface adapter (M26).
+ * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * Reads decoded RGBA8888 frames (our H.264 output, decoded upstream by ffmpeg/
+ * VideoToolbox) from a file/FIFO/stdin/TCP source and submits them to a surface sink:
+ *   --backend trace     dry run of the ILM sequence (host-runnable; default)
+ *   --backend ilm       real GENIVI ILM client (guest only; needs -DHAVE_ILM at build)
+ *   --backend external  dlopen cemck's / a future adapter (--adapter path.so)
+ *
+ * Decode is kept OUTSIDE this program on purpose (modular): the real unit uses the
+ * proprietary NVIDIA OMX decoder, the Mac uses VideoToolbox/ffmpeg. See the wiring
+ * script tools/mac/cp_ilm_adapter.sh. BMW layer_id/surface_id are inputs, never guessed.
+ */
+#define _POSIX_C_SOURCE 200112L
+#include "cp_surface_sink.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+
+/* ---- backend registry ---- */
+extern const cp_surface_sink_vtbl cp_sink_trace;
+extern const cp_surface_sink_vtbl cp_sink_external;
+#ifdef HAVE_ILM
+extern const cp_surface_sink_vtbl cp_sink_ilm;
+#endif
+static const cp_surface_sink_vtbl *const backends[] = {
+    &cp_sink_trace, &cp_sink_external,
+#ifdef HAVE_ILM
+    &cp_sink_ilm,
+#endif
+    NULL
+};
+
+cp_surface_sink *cp_surface_sink_open(const char *name, const cp_surface_cfg *cfg) {
+    for (int i = 0; backends[i]; i++) if (!strcmp(name, backends[i]->name)) {
+        cp_surface_sink *s = calloc(1, sizeof *s);
+        if (!s) return NULL;
+        s->v = backends[i]; s->cfg = *cfg;
+        if (s->v->open(s, cfg) != 0) { free(s); return NULL; }
+        return s;
+    }
+    fprintf(stderr, "adapter: backend '%s' not available in this build.\n", name);
+    fprintf(stderr, "adapter: built-in backends:");
+    for (int i = 0; backends[i]; i++) fprintf(stderr, " %s", backends[i]->name);
+#ifndef HAVE_ILM
+    fprintf(stderr, "  (ilm not built: rebuild with -DHAVE_ILM on the ARM guest)");
+#endif
+    fprintf(stderr, "\n");
+    return NULL;
+}
+int  cp_surface_sink_submit(cp_surface_sink *s, const uint8_t *rgba, int w, int h, int st) {
+    return s->v->submit(s, rgba, w, h, st);
+}
+void cp_surface_sink_close(cp_surface_sink *s) { if (s) { s->v->close(s); free(s); } }
+
+/* ---- source ---- */
+static int open_source(const char *spec) {
+    if (!spec || !strcmp(spec, "-")) return STDIN_FILENO;
+    if (!strncmp(spec, "tcp:", 4)) {
+        int port = atoi(spec + 4);
+        int ls = socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1; setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        struct sockaddr_in a; memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET; a.sin_port = htons(port);
+        a.sin_addr.s_addr = htonl(0x7f000001);   /* 127.0.0.1 (INADDR_LOOPBACK) */
+        if (bind(ls, (struct sockaddr *)&a, sizeof a) || listen(ls, 1)) {
+            perror("adapter: bind/listen"); return -1; }
+        fprintf(stderr, "adapter: waiting for RGBA frames on tcp 127.0.0.1:%d ...\n", port);
+        int fd = accept(ls, 0, 0); close(ls);
+        return fd;
+    }
+    int fd = open(spec, O_RDONLY);           /* regular file or FIFO */
+    if (fd < 0) perror("adapter: open source");
+    return fd;
+}
+
+static int read_full(int fd, uint8_t *buf, size_t n) {
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = read(fd, buf + got, n - got);
+        if (r == 0) return 0;                /* EOF */
+        if (r < 0) { if (errno == EINTR) continue; return -1; }
+        got += (size_t)r;
+    }
+    return 1;
+}
+
+static void banner(const cp_surface_cfg *c, const char *backend) {
+    fprintf(stderr, "== EntryNav1 CarPlay -> graphics-surface adapter (M26) ==\n");
+    fprintf(stderr, "backend=%s  %dx%d  layer_id=%s  surface_id=%s\n",
+            backend, c->width, c->height,
+            c->layer_id >= 0 ? "set" : "UNSET", c->surface_id >= 0 ? "set" : "auto");
+    fprintf(stderr, "MISSING for a REAL EntryNav1 HMI run (not provided here):\n");
+#ifndef HAVE_ILM
+    fprintf(stderr, "  - libilmControl/libilmClient + a running LayerManagerService"
+                    " (ARM guest; rebuild with -DHAVE_ILM -DHAVE_EGL)\n");
+#endif
+    fprintf(stderr, "  - the BMW HMI layer_id/surface_id for the CarPlay layer (unknown;"
+                    " supply via --layer-id/--surface-id; never guessed)\n");
+    fprintf(stderr, "  - real decoder: NVIDIA OMX on the unit (here decode is upstream,"
+                    " VideoToolbox/ffmpeg)\n");
+    fprintf(stderr, "  - MFi authentication for a live iPhone session (unchanged; not"
+                    " bypassed)\n");
+}
+
+int main(int argc, char **argv) {
+    cp_surface_cfg c; memset(&c, 0, sizeof c);
+    c.width = 800; c.height = 480; c.layer_id = -1; c.surface_id = -1;
+    const char *backend = "trace", *source = "-";
+    long maxframes = -1;
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        #define NEXT (++i < argc ? argv[i] : "")
+        if      (!strcmp(a, "--backend"))    backend = NEXT;
+        else if (!strcmp(a, "--source"))     source = NEXT;
+        else if (!strcmp(a, "--width"))      c.width = atoi(NEXT);
+        else if (!strcmp(a, "--height"))     c.height = atoi(NEXT);
+        else if (!strcmp(a, "--layer-id"))   c.layer_id = atol(NEXT);
+        else if (!strcmp(a, "--surface-id")) c.surface_id = atol(NEXT);
+        else if (!strcmp(a, "--adapter"))    c.external_path = NEXT;
+        else if (!strcmp(a, "--dst")) {      /* x,y,w,h */
+            sscanf(NEXT, "%d,%d,%d,%d", &c.dst_x, &c.dst_y, &c.dst_w, &c.dst_h);
+        }
+        else if (!strcmp(a, "--frames"))     maxframes = atol(NEXT);
+        else if (!strcmp(a, "--verbose"))    c.verbose = 1;
+        else { fprintf(stderr, "adapter: unknown arg '%s'\n", a); return 2; }
+        #undef NEXT
+    }
+
+    banner(&c, backend);
+
+    int fd = open_source(source);
+    if (fd < 0) return 1;
+
+    cp_surface_sink *sink = cp_surface_sink_open(backend, &c);
+    if (!sink) { if (fd > 2) close(fd); return 1; }
+
+    size_t fb = (size_t)c.width * c.height * 4;
+    uint8_t *frame = malloc(fb);
+    if (!frame) { cp_surface_sink_close(sink); return 1; }
+
+    long n = 0;
+    for (;;) {
+        int r = read_full(fd, frame, fb);
+        if (r <= 0) break;
+        if (cp_surface_sink_submit(sink, frame, c.width, c.height, c.width * 4) != 0) {
+            fprintf(stderr, "adapter: submit failed at frame %ld\n", n); break;
+        }
+        if (++n == maxframes) break;
+    }
+    fprintf(stderr, "adapter: %ld frame(s) processed; closing.\n", n);
+
+    free(frame);
+    cp_surface_sink_close(sink);
+    if (fd > 2) close(fd);
+    return 0;
+}
