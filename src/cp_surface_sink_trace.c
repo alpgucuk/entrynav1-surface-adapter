@@ -7,6 +7,9 @@
  * running LayerManagerService, or any BMW file. This is a dry run of the real design, not
  * a synthetic BMW UI: no menu, no artwork, no BMW/CarPlay imagery is produced.
  */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200112L   /* clock_gettime / CLOCK_MONOTONIC under strict -std=c11 */
+#endif
 #include "cp_surface_sink.h"
 #include <stdio.h>
 #include <stdlib.h>

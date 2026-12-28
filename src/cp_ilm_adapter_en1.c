@@ -80,11 +80,13 @@ static int open_source(const char *spec) {
     return fd;
 }
 
+/* 1 = full frame read; 0 = clean EOF at a frame boundary; -1 = read error;
+ * -2 = truncated frame (stream ended mid-frame — treated as an error). */
 static int read_full(int fd, uint8_t *buf, size_t n) {
     size_t got = 0;
     while (got < n) {
         ssize_t r = read(fd, buf + got, n - got);
-        if (r == 0) return 0;                /* EOF */
+        if (r == 0) return got ? -2 : 0;     /* partial frame vs clean EOF */
         if (r < 0) { if (errno == EINTR) continue; return -1; }
         got += (size_t)r;
     }
@@ -145,19 +147,29 @@ int main(int argc, char **argv) {
     uint8_t *frame = malloc(fb);
     if (!frame) { cp_surface_sink_close(sink); return 1; }
 
+    /* --frames is a CAP (process at most N). A truncated final frame or a submit/read
+     * error is reported with a non-zero exit; a clean EOF at a frame boundary is normal.
+     * Exact-count expectations are asserted by the conformance runner, not here. */
     long n = 0;
+    int rc = 0;
     for (;;) {
         int r = read_full(fd, frame, fb);
-        if (r <= 0) break;
+        if (r == 0) break;                   /* clean EOF at a frame boundary */
+        if (r < 0) {                         /* -1 read error, -2 truncated frame */
+            fprintf(stderr, "adapter: %s at frame %ld\n",
+                    r == -2 ? "truncated/incomplete frame" : "read error", n);
+            rc = 1; break;
+        }
         if (cp_surface_sink_submit(sink, frame, c.width, c.height, c.width * 4) != 0) {
-            fprintf(stderr, "adapter: submit failed at frame %ld\n", n); break;
+            fprintf(stderr, "adapter: submit failed at frame %ld\n", n); rc = 1; break;
         }
         if (++n == maxframes) break;
     }
-    fprintf(stderr, "adapter: %ld frame(s) processed; closing.\n", n);
+    fprintf(stderr, "adapter: %ld frame(s) processed; closing.%s\n",
+            n, rc ? " (error)" : "");
 
     free(frame);
     cp_surface_sink_close(sink);
     if (fd > 2) close(fd);
-    return 0;
+    return rc;
 }

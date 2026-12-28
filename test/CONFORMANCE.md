@@ -79,6 +79,20 @@ frame=4 w=800 h=480 stride=3200 format=RGBA8888 fnv1a64=68240cbe0c33ea83
 frames=5 all_hash=99770828870d5d34
 ```
 
+Additional aggregate (independently reproduced by @coldos96 and @salihsavuran):
+
+```
+800×480, 30 frames: all_hash=e2c9e79112758e6c
+```
+
+### Exit status and frame count
+
+`--frames N` is a **cap** (process at most N). The adapter returns a non-zero exit on a
+read error or a **truncated/incomplete final frame** (a stream that ends mid-frame); a
+clean EOF at a frame boundary is a normal (zero) exit. Because the cap does not by itself
+detect an *under-delivered* stream of complete frames, `run_conformance.sh` additionally
+asserts that the manifest recorded exactly `FRAMES` frames.
+
 ## How to compare two adapters
 
 1. Both sides build this package (`make`).

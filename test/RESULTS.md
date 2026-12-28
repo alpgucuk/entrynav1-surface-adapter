@@ -63,6 +63,34 @@ Command: `cp_testgen --frames 3 | cp_ilm_adapter --backend trace --layer-id 12 -
 
 `layer=12` above is a **placeholder** supplied via `--layer-id`, not a real BMW layer id.
 
+## 3. Independent reproductions and fixes (community)
+
+- **@salihsavuran** ran the 5-frame 800×480 flow at `4e4f669` and reproduced
+  `all_hash=99770828870d5d34` — byte-for-byte through the `external` plug-in **and** after
+  a separate ARM GLES2 software-rendering pass. Chosen integration path: the `external`
+  plug-in seam, sources kept separate.
+- **@coldos96** independently reproduced both the 5-frame (`99770828870d5d34`) and 30-frame
+  (`e2c9e79112758e6c`) aggregates on Linux x86_64 against a Python reference, and filed
+  three fixes (issues #1–#3), now applied:
+  - **#1** strict-C11 build (`_POSIX_C_SOURCE` in `cp_surface_sink_trace.c`) + truncated-
+    frame exit status + runner frame-count assertion.
+  - **#2** GLES2 upload now honours padded row stride (per-row upload / repack).
+  - **#3** the `ilm` backend fails closed: setup errors unwind partial init, geometry is
+    validated, and submit/swap/commit errors propagate.
+
+### M30 regression (host, macOS arm64, Apple clang 17)
+
+- Plain `make` (no `CSTD` override) builds clean, no warnings.
+- 5-frame aggregate `99770828870d5d34` and 30-frame `e2c9e79112758e6c` — match the goldens.
+- Runner frame-count assertion catches under-delivery (fed 3 frames, expected 5 ⇒ FAIL).
+- Exit-status cases: truncated frame ⇒ 1; unbounded partial frame ⇒ 1; exact stream ⇒ 0;
+  unbounded clean EOF ⇒ 0; short capped stream ⇒ 0 (runner catches the shortfall);
+  zero-frame ⇒ 0.
+- `ilm` backend (#2/#3): compiles clean with `-Werror` against the ILM/EGL/GLES2/X11
+  signatures. Its runtime failure-injection lifecycle test (host-only mocks) has **not**
+  been run in this environment; that, and any real-compositor/ARM run, remain for the
+  partners' Linux setups.
+
 ## What a partner can verify now
 
 - Build the package on macOS and ARM Linux.

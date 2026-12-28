@@ -44,4 +44,14 @@ echo "--- manifest ($CP_HASH_OUT) ---"
 cat "$CP_HASH_OUT"
 echo "--- summary ---"
 grep '^frames=' "$CP_HASH_OUT" || true
+
+# Exact-count assertion: --frames is a CAP in the adapter, so the runner verifies the
+# manifest actually recorded the expected number of frames (catches short/under-delivered
+# streams that the adapter, by design, treats as a clean end).
+got=$(sed -n 's/^frames=\([0-9][0-9]*\).*/\1/p' "$CP_HASH_OUT")
+if [ "$got" != "$FRAMES" ]; then
+  echo "CONFORMANCE FAIL: expected $FRAMES frame(s), manifest recorded '${got:-none}'" >&2
+  exit 1
+fi
+echo "OK: manifest recorded exactly $FRAMES frame(s)."
 echo "Compare this manifest with the partner adapter's manifest for the same W/H/FRAMES."
