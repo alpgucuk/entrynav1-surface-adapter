@@ -59,6 +59,16 @@ static int ex_open(cp_surface_sink *s, const cp_surface_cfg *c) {
     int rc = inner->open(s, c);
     st->inner_state = s->state;      /* whatever the plugin stored */
     s->state = saved;                /* restore our wrapper state */
+    if (rc != 0) {
+        /* Fail closed (coldos96, issue #4): a refusing plugin unwinds its OWN partial
+         * state (like the ILM backend), so we do NOT call its close(); but wrapper-owned
+         * resources — the dlopen handle and our ext_state — must still be released, and
+         * s->state cleared, so the top-level open leaks neither memory nor a loader ref. */
+        dlclose(st->handle);
+        free(st);
+        s->state = NULL;
+        return rc;
+    }
     return rc;
 }
 

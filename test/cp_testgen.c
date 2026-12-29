@@ -17,7 +17,11 @@
  * Any implementation that follows CONFORMANCE.md produces byte-identical output and thus
  * identical per-frame hashes (see examples/cp_hash_plugin.c).
  *
- * Usage:  cp_testgen [--width 800] [--height 480] [--frames 30] > frames.rgba
+ * Usage:  cp_testgen [--width 800] [--height 480] [--frames 30] [--corrupt-frame N] > frames.rgba
+ *
+ * --corrupt-frame N flips one bit of a single pixel on frame index N only (negative control
+ * for the conformance hash: the whole-stream all_hash MUST then differ from the clean golden,
+ * proving the hash is content-sensitive end to end). N < 0 (default) emits the clean signal.
  */
 #define _POSIX_C_SOURCE 200112L
 #include <stdio.h>
@@ -27,13 +31,14 @@
 #include <unistd.h>
 
 int main(int argc, char **argv) {
-    int w = 800, h = 480; long frames = 30;
+    int w = 800, h = 480; long frames = 30, corrupt = -1;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         #define NEXT (++i < argc ? argv[i] : "")
         if      (!strcmp(a, "--width"))  w = atoi(NEXT);
         else if (!strcmp(a, "--height")) h = atoi(NEXT);
         else if (!strcmp(a, "--frames")) frames = atol(NEXT);
+        else if (!strcmp(a, "--corrupt-frame")) corrupt = atol(NEXT);
         else { fprintf(stderr, "cp_testgen: unknown arg '%s'\n", a); return 2; }
         #undef NEXT
     }
@@ -54,6 +59,7 @@ int main(int argc, char **argv) {
                 p += 4;
             }
         }
+        if (f == corrupt) buf[0] ^= 0x01;           /* negative control: perturb one bit */
         size_t total = row * (size_t)h, off = 0;
         while (off < total) {
             ssize_t wr = write(STDOUT_FILENO, buf + off, total - off);

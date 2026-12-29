@@ -104,3 +104,24 @@ asserts that the manifest recorded exactly `FRAMES` frames.
    `cp_surface_sink_plugin` directly, or forward frames to `cp_hash_plugin` so the same
    manifest is emitted. The shared contract is the **input signal + manifest**, not any
    one implementation's internals.
+
+## Golden all_hash values (deterministic, host-independent)
+
+| FRAMES | all_hash |
+|---|---|
+| 5 | `99770828870d5d34` |
+| 30 | `e2c9e79112758e6c` |
+| 185 | `49b11500139e1cf0` |
+
+The 185-frame depth matches the independent external H.264/Mesa-readback reproduction
+(adapter repo #2: 5 golden + 90 constrained-baseline + 90 high-profile H.264 = 185 frames,
+71,040,000 pixel comparisons, zero mismatches). In-suite we run the same frame depth through
+the real plugin seam, hash-manifest based (no FFmpeg/Mesa dependency).
+
+## Negative control (`test/neg_control.sh`)
+
+`cp_testgen --corrupt-frame N` flips one bit of a single pixel on frame N only. The
+dependency-free negative control asserts that corrupting frame 0 — and, separately, the
+last frame — each changes the whole-stream `all_hash` (and that the two differ). This proves
+the conformance hash is content-sensitive across the entire stream, catching passthrough,
+no-op, truncation or frame-drop regressions. `FRAMES=185 ./test/neg_control.sh` → `OK`.

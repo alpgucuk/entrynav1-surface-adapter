@@ -35,7 +35,7 @@ done
 echo "== conformance: ${W}x${H} RGBA8888, ${FRAMES} frame(s) =="
 echo "generator -> cp_ilm_adapter(--backend external) -> $PLUGIN -> $CP_HASH_OUT"
 
-"$GEN" --width "$W" --height "$H" --frames "$FRAMES" \
+"$GEN" --width "$W" --height "$H" --frames "$FRAMES" ${CP_GEN_EXTRA:-} \
   | "$ADAPTER" --source - --width "$W" --height "$H" \
                --backend external --adapter "$PLUGIN" --frames "$FRAMES" \
   >/dev/null

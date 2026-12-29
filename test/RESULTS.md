@@ -103,3 +103,28 @@ Command: `cp_testgen --frames 3 | cp_ilm_adapter --backend trace --layer-id 12 -
 - Supplying the real BMW `layer_id`/`surface_id` and confirming the CarPlay surface
   actually composites on the EntryNav1 HMI.
 - Any on-vehicle behaviour (decode via NVIDIA OMX, MFi/iAP, iDrive input).
+
+## M34 (2026-12-29) — Dec 29 community reproductions + in-suite coverage
+
+- **coldos96, adapter repo #4** (external-plugin fail-closed): a plugin whose `open()`
+  refuses (returns non-zero) left the external wrapper's `ext_state` and its `dlopen`
+  reference live (only the outer sink was freed). Fix applied to
+  `src/cp_surface_sink_external.c`: on a non-zero plugin `open()`, `dlclose` the handle,
+  free the wrapper state and clear `s->state`; the refusing plugin still unwinds its own
+  partial state (we do not call its `close()`). coldos96 verified with `dlopen(..,RTLD_NOLOAD)`
+  loader-state checks, 50× refuse/success cycles, ASan/UBSan, strict C11 `-Werror`.
+  Our regression after the fix: 5/30/185 goldens all match; negative control passes.
+- **coldos96, adapter repo #2** (independent external readback, 2026-12-28/29): published
+  adapter joined to a real host EGL/GLES2 pbuffer + software H.264 decoder (FFmpeg/libx264,
+  Mesa llvmpipe, Linux x86_64). 5 golden + 90 constrained-baseline H.264 (L3.1, no B-frames)
+  + 90 High-profile H.264 (B-frames) = **185 frames, 71,040,000 pixel comparisons, zero
+  mismatches** (`glReadPixels` vs software-decoded RGBA). Deliberately inverted-Y shader →
+  384,000 mismatches, adapter exits 1. Host-only: no ILM, NVIDIA OMX, ARM guest, vehicle,
+  iPhone or real CarPlay. Recorded here as an **independent external** reproduction; the
+  FFmpeg/Mesa harness is NOT bundled (heavy host deps).
+- **In-suite adaptation (dependency-free):** added the 185-frame golden `49b11500139e1cf0`
+  and `test/neg_control.sh` (one-bit frame corruption → whole-stream hash must diverge),
+  mirroring coldos96's frame-depth + negative-control discipline through our hash-manifest
+  seam with no FFmpeg/Mesa requirement.
+- **Evidence tier:** all of the above is SYNTHETIC/host-only. No real BMW HMI, ILM
+  compositor, NVIDIA decoder, ARM guest or physical vehicle was exercised.
