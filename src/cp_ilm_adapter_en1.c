@@ -13,6 +13,7 @@
  */
 #define _POSIX_C_SOURCE 200112L
 #include "cp_surface_sink.h"
+#include "cp_surface_normalize.h"   /* M53: optional descriptor-aware input (M49 v0.2) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -115,6 +116,7 @@ int main(int argc, char **argv) {
     cp_surface_cfg c; memset(&c, 0, sizeof c);
     c.width = 800; c.height = 480; c.layer_id = -1; c.surface_id = -1;
     const char *backend = "trace", *source = "-";
+    const char *in_format = NULL, *in_origin = "top";  /* M53: NULL => legacy RGBA path */
     long maxframes = -1;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -129,6 +131,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--dst")) {      /* x,y,w,h */
             sscanf(NEXT, "%d,%d,%d,%d", &c.dst_x, &c.dst_y, &c.dst_w, &c.dst_h);
         }
+        else if (!strcmp(a, "--in-format"))  in_format = NEXT;   /* rgba | bgrx */
+        else if (!strcmp(a, "--in-origin"))  in_origin = NEXT;   /* top | bottom */
         else if (!strcmp(a, "--frames"))     maxframes = atol(NEXT);
         else if (!strcmp(a, "--verbose"))    c.verbose = 1;
         else { fprintf(stderr, "adapter: unknown arg '%s'\n", a); return 2; }
@@ -147,6 +151,25 @@ int main(int argc, char **argv) {
     uint8_t *frame = malloc(fb);
     if (!frame) { cp_surface_sink_close(sink); return 1; }
 
+    /* M53: optional descriptor-aware input (M49 v0.2). When --in-format is given,
+     * each tightly packed (stride = 4*w) input frame is validated + normalized into
+     * an owned top-left opaque RGBA buffer before the UNCHANGED sink ABI is called. */
+    cp_pixel_desc desc;
+    int use_desc = (in_format != NULL);
+    if (use_desc) {
+        if      (!strcmp(in_format, "rgba")) desc.order = CP_ORDER_RGBA;
+        else if (!strcmp(in_format, "bgrx")) desc.order = CP_ORDER_BGRX;
+        else { fprintf(stderr, "adapter: --in-format must be rgba|bgrx\n");
+               free(frame); cp_surface_sink_close(sink); return 2; }
+        if      (!strcmp(in_origin, "top"))    desc.origin = CP_ORIGIN_TOP_LEFT;
+        else if (!strcmp(in_origin, "bottom")) desc.origin = CP_ORIGIN_BOTTOM_LEFT;
+        else { fprintf(stderr, "adapter: --in-origin must be top|bottom\n");
+               free(frame); cp_surface_sink_close(sink); return 2; }
+        desc.width = c.width; desc.height = c.height; desc.stride_bytes = c.width * 4;
+        fprintf(stderr, "adapter: descriptor input %s/%s -> normalized top-left opaque RGBA\n",
+                in_format, in_origin);
+    }
+
     /* --frames is a CAP (process at most N). A truncated final frame or a submit/read
      * error is reported with a non-zero exit; a clean EOF at a frame boundary is normal.
      * Exact-count expectations are asserted by the conformance runner, not here. */
@@ -160,7 +183,16 @@ int main(int argc, char **argv) {
                     r == -2 ? "truncated/incomplete frame" : "read error", n);
             rc = 1; break;
         }
-        if (cp_surface_sink_submit(sink, frame, c.width, c.height, c.width * 4) != 0) {
+        if (use_desc) {
+            int src_rc = 0;
+            int ns = cp_surface_submit_described(sink, &desc, frame, fb, &src_rc);
+            if (ns != CP_NORM_OK) {
+                fprintf(stderr, "adapter: frame %ld rejected: %s%s\n", n,
+                        cp_norm_status_str(ns),
+                        ns == CP_NORM_ESINK ? "" : " (nothing submitted)");
+                rc = 1; break;
+            }
+        } else if (cp_surface_sink_submit(sink, frame, c.width, c.height, c.width * 4) != 0) {
             fprintf(stderr, "adapter: submit failed at frame %ld\n", n); rc = 1; break;
         }
         if (++n == maxframes) break;

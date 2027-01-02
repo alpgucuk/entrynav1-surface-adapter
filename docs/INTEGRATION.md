@@ -87,3 +87,41 @@ hashes/results.
 GPL-3.0-only, our own code. No BMW binaries/artwork/PSdZData/firmware is bundled or
 exchanged. No authentication (MFi/iAP) is performed or bypassed. No vehicle writes. The
 real `layer_id`/`surface_id` are always supplied by you, never guessed.
+
+## 6. Descriptor-aware input (M49 v0.2) + IDEmu hands-on
+
+The sink ABI (`include/cp_surface_sink.h`) is unchanged — RGBA8888, top-left, stride. M49
+v0.2 adds a **separately versioned front-end**, `include/cp_surface_normalize.h` /
+`src/cp_surface_normalize.c` (`cp_surface_submit_described()`), which validates a described
+input and normalizes it to an owned top-left **opaque** RGBA buffer *before* the unchanged
+sink is called. See [`docs/FORMAT_SPEC.md`](FORMAT_SPEC.md) for the full contract and the six
+@coldos96 review points it implements.
+
+- **BGRX → RGBA** synthesizes `A=255`; the pad byte `X` is never copied into alpha.
+- **Non-opaque RGBA** input is rejected (first opaque-frame contract).
+- Bounds are checked (stride ≥ 4·w, readable length ≥ (h−1)·stride + 4·w, no overflow,
+  no retained pointers). Unknown order/origin/geometry is refused.
+
+The driver exposes it via two optional flags (default behaviour unchanged):
+```sh
+./build/cp_ilm_adapter --backend ilm \
+    --width <w> --height <h> \
+    --in-format bgrx --in-origin bottom \      # or rgba / top, as your sink reports
+    --layer-id <REAL_LAYER_ID_FROM_YOUR_GUEST> \
+    --frames 1 --source one_asymmetric_frame.raw
+```
+
+### Two distinct emulator targets (do not conflate)
+- **IDEmu (`libilm_stub.c`, @SirNumb):** separate HMI/app RGBA outputs + a host visibility
+  switch; does **not** run the original LayerManager service, currently ignores the requested
+  pixel format, and returns success even if its control-device write is not delivered. → good
+  for an **isolated display/restore** test, **not** vendor-ILM compatibility proof.
+- **@cemck's guest:** a separate milestone — please record exact masks, pitch, origin and sink
+  type from the running guest (a row flip alone does not establish origin).
+
+### Priority lifecycle to demonstrate
+Original iDrive/HMI menu visible → our surface visible with one still frame → close → original
+menu visible again (HMI → app → HMI), then read back and hash only the canonical visible pixels.
+Record: run ID, dimensions, input format/origin, backend, and shim-vs-service. No real-unit
+performance claim is made or expected. No BMW files exchanged; no MFi/auth/security bypass; no
+vehicle writes. Real `--layer-id`/`--surface-id` are always supplied by you, never guessed.

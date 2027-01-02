@@ -27,7 +27,7 @@ else
   SHFLAGS = -fPIC -shared
 endif
 
-CORE = src/cp_ilm_adapter_en1.c src/cp_surface_sink_trace.c src/cp_surface_sink_external.c
+CORE = src/cp_ilm_adapter_en1.c src/cp_surface_sink_trace.c src/cp_surface_sink_external.c src/cp_surface_normalize.c
 
 .PHONY: all ilm test clean
 all: $(OUT)/cp_ilm_adapter $(OUT)/cp_testgen \
